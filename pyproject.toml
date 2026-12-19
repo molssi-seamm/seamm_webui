@@ -21,6 +21,7 @@ dependencies = [
     "uvicorn[standard]",
     "seamm-datastore>=2026.10.1",
     "seamm-scheduler>=2026.10.5",
+    "seamm-util>=2026.12.19",
     "fasteners",
     "itsdangerous",
     "python-multipart",

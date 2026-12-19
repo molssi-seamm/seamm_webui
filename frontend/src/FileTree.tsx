@@ -1,6 +1,9 @@
 import { sortEntries } from './fileTreeUtils'
 import { useJobFolder } from './jobFolder'
 
+// Shown on hovering over a file or folder read from a loop's zip
+const ARCHIVED = "Archived in the loop's seamm_iterations.zip"
+
 interface FolderViewProps {
   jobId: string
   // The folder, relative to the job's directory ("" for the job's own)
@@ -55,6 +58,7 @@ export function FolderView({ jobId, path, selected, onSelect, openDirs, onToggle
             <li key={entry.path}>
               <button
                 onClick={() => onSelect(entry.path)}
+                title={entry.archived ? ARCHIVED : undefined}
                 style={{
                   background: 'none',
                   border: 'none',
@@ -85,7 +89,12 @@ export function FolderView({ jobId, path, selected, onSelect, openDirs, onToggle
                 if (nowOpen !== isOpen) onToggleDir(entry.path, nowOpen)
               }}
             >
-              <summary style={{ cursor: 'pointer', padding: '2px 0' }}>{entry.name}</summary>
+              <summary
+                style={{ cursor: 'pointer', padding: '2px 0' }}
+                title={entry.archived ? ARCHIVED : undefined}
+              >
+                {entry.name}
+              </summary>
               {/* Read and rendered only while open */}
               {isOpen && (
                 <FolderView

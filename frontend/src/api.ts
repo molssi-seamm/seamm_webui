@@ -69,6 +69,8 @@ export interface JobFolderEntry {
   type: 'file' | 'dir'
   // null for a folder
   size: number | null
+  // In a loop's seamm_iterations.zip rather than on disk
+  archived?: boolean
 }
 
 export interface JobFolder {

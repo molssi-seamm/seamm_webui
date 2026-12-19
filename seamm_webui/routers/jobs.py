@@ -5,7 +5,7 @@ submission, reusing seamm_datastore's existing Job.get()/get_by_id()/create()
 as-is.
 """
 
-import os
+import collections
 import shutil
 import time
 from pathlib import Path
@@ -21,9 +21,10 @@ from fastapi import (
     Response,
     UploadFile,
 )
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from seamm_scheduler.stage import STAGE_LOCK_FILENAME, StageError
+from seamm_util.job_files import JobFolder
 
 from seamm_webui.auth import require_permission
 from seamm_webui.paths import contained
@@ -118,18 +119,25 @@ def _delete_job_files_and_row(job) -> None:
     ds.Session.delete(job)
 
 
-def _resolve_job_file(job, filename: str) -> Path:
-    """Resolve ``filename`` under the job's directory, guarding against
-    traversal outside it on the resolved paths (see ``seamm_webui.paths``), not
-    a substring check like the old dashboard's ``"../" in filename``, which can
-    be bypassed by how the traversal is encoded.
+def _job_entry(job, filename: str, kind: str = "file"):
+    """A file (or folder) of the job, through ``seamm_util.job_files``, so that the
+    iterations of a loop archived in ``seamm_iterations.zip`` are found as if they
+    were on disk. Returns ``(JobFolder, Entry)``.
+
+    Paths that would leave the job's folder (``..``, an absolute path, a link
+    pointing outside) are refused with 403, as before.
     """
-    target = contained(job.path, filename)
-    if target is None:
+    folder = JobFolder(job.path)
+    try:
+        entry = folder.stat(filename)
+    except PermissionError:
         raise HTTPException(status_code=403, detail="Invalid filename")
-    if not target.is_file():
-        raise HTTPException(status_code=404, detail="File not found")
-    return target
+    except (FileNotFoundError, NotADirectoryError):
+        entry = None
+    if entry is None or entry.type != kind:
+        detail = "File not found" if kind == "file" else "Folder not found"
+        raise HTTPException(status_code=404, detail=detail)
+    return folder, entry
 
 
 @router.get("")
@@ -488,45 +496,14 @@ MAX_FLAT_FILES = 20_000
 MAX_DIR_ENTRIES = 10_000
 
 
-def _scandir_sorted(directory):
-    """The entries of a directory, sorted by name; none if it cannot be read."""
-    try:
-        with os.scandir(directory) as it:
-            return sorted(it, key=lambda entry: entry.name)
-    except OSError:
-        return []
-
-
-def _walk_files(directory, depth, level=1):
-    """The files under a directory, as ``(path, size)``, in sorted order.
-
-    One ``scandir`` per directory and one ``stat`` per file. It is a generator,
-    so a caller that wants only the first files stops the walk there. Symbolic
-    links to directories are not followed, as with ``os.walk``.
-    """
-    for entry in _scandir_sorted(directory):
-        try:
-            if entry.is_dir():
-                if not entry.is_symlink() and (depth is None or level < depth):
-                    yield from _walk_files(entry.path, depth, level + 1)
-            elif entry.is_file():
-                yield Path(entry.path), entry.stat().st_size
-        except OSError:
-            continue  # removed while listing, or unreadable
-
-
-def _resolve_job_dir(job, path):
-    """The real path of a folder in the job's directory, and its path relative
-    to the job's directory ("" for the job's directory itself)."""
-    base = os.path.realpath(job.path)
-    if path in (None, "", ".", "/"):
-        return Path(base), ""
-    target = contained(base, path)
-    if target is None:
-        raise HTTPException(status_code=403, detail="Invalid path")
-    if not target.is_dir():
-        raise HTTPException(status_code=404, detail="Folder not found")
-    return target, Path(os.path.relpath(target, base)).as_posix()
+def _entry_json(entry):
+    return {
+        "name": entry.name,
+        "path": entry.path,
+        "type": entry.type,
+        "size": entry.size,
+        "archived": entry.archive is not None,
+    }
 
 
 @router.get("/{job_id}/files")
@@ -543,7 +520,9 @@ def list_job_files(
 
     ``path`` lists only the files under that folder of the job (the paths are
     still relative to the job's directory). ``depth`` limits how many levels
-    down to look (1: only the files in the folder itself).
+    down to look (1: only the files in the folder itself). The iterations of a
+    loop archived in its ``seamm_iterations.zip`` are listed as if they were on
+    disk.
 
     At most ``limit`` files are returned, the first in sorted order; when there
     are more, the response has the header ``X-Truncated: true``. For a job with
@@ -553,15 +532,18 @@ def list_job_files(
 
     if not Path(job.path).is_dir():
         return []
-    top, _relative = _resolve_job_dir(job, path)
-    base = Path(os.path.realpath(job.path))
+    folder = JobFolder(job.path)
+    if path not in (None, "", ".", "/"):
+        _job_entry(job, path, kind="dir")
+    else:
+        path = ""
 
     files = []
-    for file_path, size in _walk_files(top, depth):
+    for entry in folder.walk(path, max_depth=depth):
         if len(files) >= limit:
             response.headers["X-Truncated"] = "true"
             break
-        files.append({"path": file_path.relative_to(base).as_posix(), "size": size})
+        files.append({"path": entry.path, "size": entry.size})
     return files
 
 
@@ -578,47 +560,31 @@ def list_job_folder(
     A job with hundreds of thousands of files (a long loop's iterations) opens
     at once this way, and the file tree reads each folder when it is opened.
     ``path`` is the folder, relative to the job's directory ("" for the job's
-    directory itself).
+    directory itself). The iterations of a loop archived in its
+    ``seamm_iterations.zip`` appear as if they were on disk.
 
-    Returns ``{"path", "entries": [{"name", "path", "type", "size"}],
-    "truncated"}``: ``type`` is "file" or "dir", ``size`` is None for a folder,
-    and ``truncated`` says the folder has more than ``limit`` entries, of which
-    the first ``limit`` by name are listed.
+    Returns ``{"path", "entries": [{"name", "path", "type", "size",
+    "archived"}], "truncated"}``: ``type`` is "file" or "dir", ``size`` is None
+    for a folder, ``archived`` says the entry is in a zip, and ``truncated``
+    says the folder has more than ``limit`` entries, of which the first
+    ``limit`` by name are listed.
     """
     job = _get_job_or_404(job_id)
 
     if not Path(job.path).is_dir():
         return {"path": "", "entries": [], "truncated": False}
-    folder, relative = _resolve_job_dir(job, path)
+    if path in (None, "", ".", "/"):
+        folder, relative = JobFolder(job.path), ""
+    else:
+        folder, entry = _job_entry(job, path, kind="dir")
+        relative = entry.path
 
-    entries = []
-    scanned = _scandir_sorted(folder)
-    for entry in scanned[:limit]:
-        entry_path = f"{relative}/{entry.name}" if relative else entry.name
-        try:
-            if entry.is_dir():
-                if entry.is_symlink():
-                    continue  # not followed, as in the flat list
-                entries.append(
-                    {
-                        "name": entry.name,
-                        "path": entry_path,
-                        "type": "dir",
-                        "size": None,
-                    }
-                )
-            elif entry.is_file():
-                entries.append(
-                    {
-                        "name": entry.name,
-                        "path": entry_path,
-                        "type": "file",
-                        "size": entry.stat().st_size,
-                    }
-                )
-        except OSError:
-            continue
-    return {"path": relative, "entries": entries, "truncated": len(scanned) > limit}
+    listing = folder.listdir(relative)
+    return {
+        "path": relative,
+        "entries": [_entry_json(e) for e in listing[:limit]],
+        "truncated": len(listing) > limit,
+    }
 
 
 def _resolve_upload_target(job, filename: str) -> Path:
@@ -626,7 +592,7 @@ def _resolve_upload_target(job, filename: str) -> Path:
     directory. Strips a leading "job:" prefix -- seamm_dashboard_client's
     safe_filename() always adds one (e.g. "job:data/foo.xyz"; see
     Dashboard.submit()/put_file() there) -- and guards against traversal
-    outside the job directory the same way _resolve_job_file guards
+    outside the job directory the same way _job_entry guards
     downloads, just for a write target rather than a required-to-exist
     read.
     """
@@ -665,27 +631,57 @@ async def upload_job_file(
 def download_job_file(
     job_id: int, filename: str, _: None = Depends(require_permission("read"))
 ):
-    """Download a single file from the job's directory as an attachment."""
+    """Download a single file from the job's directory as an attachment.
+
+    A file in a loop's ``seamm_iterations.zip`` is streamed straight from the
+    zip.
+    """
     job = _get_job_or_404(job_id)
-    target = _resolve_job_file(job, filename)
-    return FileResponse(target, filename=target.name)
+    folder, entry = _job_entry(job, filename)
+    real = folder.real_path(entry.path)
+    if real is not None:
+        return FileResponse(real, filename=entry.name)
+    stream = folder.open(entry.path)
+
+    def chunks():
+        with stream:
+            while block := stream.read(1 << 20):
+                yield block
+
+    return StreamingResponse(
+        chunks(),
+        media_type="application/octet-stream",
+        headers={
+            "Content-Disposition": _attachment(entry.name),
+            "Content-Length": str(entry.size),
+        },
+    )
 
 
-def _count_lines(path):
+def _attachment(name):
+    """A Content-Disposition header for downloading a file called ``name``."""
+    from urllib.parse import quote
+
+    if name.isascii() and '"' not in name and "\\" not in name:
+        return f'attachment; filename="{name}"'
+    return f"attachment; filename*=utf-8''{quote(name)}"
+
+
+def _count_lines(opener):
     """The number of lines in a file, read in blocks."""
     n = 0
     last = b"\n"
-    with open(path, "rb") as fd:
+    with opener() as fd:
         while block := fd.read(1 << 20):
             n += block.count(b"\n")
             last = block[-1:]
     return n + (0 if last == b"\n" else 1)
 
 
-def _head_lines(path, n):
+def _head_lines(opener, n):
     """The first ``n`` lines of a file, as bytes."""
     lines = []
-    with open(path, "rb") as fd:
+    with opener() as fd:
         for line in fd:
             lines.append(line)
             if len(lines) >= n:
@@ -693,14 +689,26 @@ def _head_lines(path, n):
     return b"".join(lines)
 
 
-def _tail_lines(path, n, skip=0):
-    """The last ``n`` lines of a file, as bytes, read backwards in blocks; none of
-    the first ``skip`` lines (a header) are included."""
-    size = path.stat().st_size
+def _tail_lines(opener, size, n, skip=0, seekable=True):
+    """The last ``n`` lines of a file, as bytes; none of the first ``skip`` lines
+    (a header) are included.
+
+    A file on disk is read backwards in blocks. A file in a zip cannot be read
+    backwards cheaply (each seek back decompresses again from its start), so it
+    is read forwards once, keeping the last lines.
+    """
+    if not seekable:
+        kept = collections.deque(maxlen=max(n, 0))
+        with opener() as fd:
+            for i, line in enumerate(fd):
+                if i >= skip and n > 0:
+                    kept.append(line)
+        return b"".join(kept)
+
     block = 1 << 16
     data = b""
     position = size
-    with open(path, "rb") as fd:
+    with opener() as fd:
         while position > 0 and data.count(b"\n") <= n:
             step = min(block, position)
             position -= step
@@ -738,19 +746,23 @@ def get_job_file_content(
     part of it was left out.
     """
     job = _get_job_or_404(job_id)
-    target = _resolve_job_file(job, filename)
+    folder, entry = _job_entry(job, filename)
+    seekable = folder.real_path(entry.path) is not None
 
-    size = target.stat().st_size
+    def opener():
+        return folder.open(entry.path)
+
+    size = entry.size
     if lines is not None:
         n = max(1, min(int(lines), MAX_PREVIEW_LINES))
         header_lines = max(0, min(int(header_lines), 100))
-        total = _count_lines(target)
+        total = _count_lines(opener)
         if end:
-            data = _head_lines(target, header_lines) if header_lines else b""
-            data += _tail_lines(target, n, skip=header_lines)
+            data = _head_lines(opener, header_lines) if header_lines else b""
+            data += _tail_lines(opener, size, n, skip=header_lines, seekable=seekable)
             shown = min(n, max(0, total - header_lines)) + min(header_lines, total)
         else:
-            data = _head_lines(target, n)
+            data = _head_lines(opener, n)
             shown = min(n, total)
         try:
             content = data.decode()
@@ -767,7 +779,7 @@ def get_job_file_content(
         return {"content": None, "reason": "too_large", "size": size}
 
     try:
-        content = target.read_text()
+        content = folder.read_bytes(entry.path).decode()
     except (UnicodeDecodeError, ValueError):
         return {"content": None, "reason": "binary", "size": size}
 

@@ -1,6 +1,16 @@
 =======
 History
 =======
+2026.12.19.1 -- Archived loop iterations shown as if on disk
+    * The iterations of a finished loop can be archived in one zip file in the loop's
+      folder, ``seamm_iterations.zip``, instead of hundreds of thousands of small
+      files. The file tree, file contents (whole, head or tail), downloads and the
+      Tasks tab now read the job's folder through ``seamm_util.job_files``, so those
+      iterations are listed, shown and downloaded as if they were on disk, straight
+      from the zip. In a listing, ``archived`` says which entries are in a zip; the
+      file tree names the zip when hovering over them.
+    * Requires seamm-util 2026.12.19.
+
 2026.12.19 -- Jobs with very many files open at once
     * The file tree reads one folder at a time, when it is opened, instead of listing
       every file in the job first. A job with a long loop (ChemAI's Hydrocarbons jobs
