@@ -279,18 +279,20 @@ def test_job_folder_listing(tmp_path):
     assert data["path"] == ""
     assert data["truncated"] is False
     assert data["entries"] == [
-        {"name": "7", "path": "7", "type": "dir", "size": None},
+        {"name": "7", "path": "7", "type": "dir", "size": None, "archived": False},
         {
             "name": "flowchart.flow",
             "path": "flowchart.flow",
             "type": "file",
             "size": (job_dir / "flowchart.flow").stat().st_size,
+            "archived": False,
         },
         {
             "name": "job.out",
             "path": "job.out",
             "type": "file",
             "size": len("contents of job.out\n"),
+            "archived": False,
         },
     ]
 
@@ -973,3 +975,80 @@ def test_datastore_built_from_jobs_when_missing(tmp_path):
     assert sorted(j["id"] for j in response.json()) == [1, 2, 3]
     names = [p["name"] for p in client.get("/api/projects").json()]
     assert "water" in names
+
+
+def _archive_iterations(job_dir, loop, members):
+    """Put a loop's iterations into its seamm_iterations.zip (``members``:
+    {path relative to the loop folder: text})."""
+    import zipfile
+
+    with zipfile.ZipFile(job_dir / loop / "seamm_iterations.zip", "w") as z:
+        for name, text in members.items():
+            z.writestr(name, text, compress_type=zipfile.ZIP_DEFLATED)
+
+
+def test_archived_iterations(tmp_path):
+    """The iterations in a loop's seamm_iterations.zip are listed, shown and
+    downloaded as if they were on disk."""
+    client, job_dir = _job_with_files(tmp_path, ["job.out", "7/loop.txt"])
+    table = "".join(f"line {i}\n" for i in range(1, 1001))
+    _archive_iterations(
+        job_dir,
+        "7",
+        {
+            "iter_1/3/mopac.out": "contents of iteration 1\n",
+            "iter_2/3/mopac.out": "contents of iteration 2\n",
+            "iter_2/3/table.trj": "header\n" + table,
+        },
+    )
+
+    data = client.get("/api/jobs/1/files/dir", params={"path": "7"}).json()
+    assert [(e["name"], e["type"], e["archived"]) for e in data["entries"]] == [
+        ("iter_1", "dir", True),
+        ("iter_2", "dir", True),
+        ("loop.txt", "file", False),
+        ("seamm_iterations.zip", "file", False),
+    ]
+    data = client.get("/api/jobs/1/files/dir", params={"path": "7/iter_2/3"}).json()
+    assert data["path"] == "7/iter_2/3"
+    assert [(e["path"], e["size"]) for e in data["entries"]] == [
+        ("7/iter_2/3/mopac.out", len("contents of iteration 2\n")),
+        ("7/iter_2/3/table.trj", len("header\n" + table)),
+    ]
+
+    # The flat list, and part of it
+    paths = [f["path"] for f in client.get("/api/jobs/1/files").json()]
+    assert "7/iter_1/3/mopac.out" in paths and "7/seamm_iterations.zip" in paths
+    data = client.get("/api/jobs/1/files", params={"path": "7/iter_2"}).json()
+    assert [f["path"] for f in data] == ["7/iter_2/3/mopac.out", "7/iter_2/3/table.trj"]
+
+    # Content: whole, head, and the tail of a table with its header
+    url = "/api/jobs/1/files/content"
+    data = client.get(url, params={"filename": "7/iter_1/3/mopac.out"}).json()
+    assert data["content"] == "contents of iteration 1\n"
+    params = {"filename": "7/iter_2/3/table.trj", "lines": 3}
+    data = client.get(url, params=params).json()
+    assert data["content"] == "header\nline 1\nline 2\n"
+    assert data["total_lines"] == 1001 and data["truncated"] is True
+    params.update(end=True, header_lines=1)
+    data = client.get(url, params=params).json()
+    assert data["content"] == "header\nline 998\nline 999\nline 1000\n"
+
+    # Download straight from the zip
+    response = client.get(
+        "/api/jobs/1/files/download", params={"filename": "7/iter_2/3/mopac.out"}
+    )
+    assert response.status_code == 200
+    assert response.content == b"contents of iteration 2\n"
+    assert 'filename="mopac.out"' in response.headers["content-disposition"]
+
+    # Missing members, folders as files, and paths leaving the job
+    for name, status in (
+        ("7/iter_3/3/mopac.out", 404),
+        ("7/iter_2/3", 404),
+        ("7/iter_2/../../../secret", 403),
+    ):
+        response = client.get(url, params={"filename": name})
+        assert response.status_code == status, name
+    response = client.get("/api/jobs/1/files/dir", params={"path": "7/iter_9"})
+    assert response.status_code == 404

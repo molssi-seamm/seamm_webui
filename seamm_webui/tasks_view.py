@@ -5,12 +5,16 @@ Read-only: the task manifests the task layer keeps in each step directory
 (``<loop>/<iteration>/_evaluator/``, each with its ``job_data.json`` and
 ``checkpoint.json``), and the job's own checkpoint, whose frame for a running
 parallel loop says which iterations are merged and which failed. No database.
+
+The job's folder is read through ``seamm_util.job_files``, so the iterations of a
+loop archived in its ``seamm_iterations.zip`` are read as if they were on disk.
 """
 
 import json
-import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import time
+
+from seamm_util.job_files import JobFolder
 
 #: Task states, in the order the panel lists counts
 TASK_STATES = ("queued", "running", "finished", "failed", "cancelled", "lost")
@@ -19,11 +23,12 @@ TASK_STATES = ("queued", "running", "finished", "failed", "cancelled", "lost")
 SKIP = {"_bundles", "_evaluator", "previous", "__pycache__"}
 
 
-def _read_json(path):
-    """A JSON file, tolerating a header line before the JSON (job_data.json)."""
+def _read_json(folder, path):
+    """A JSON file of the job, tolerating a header line before the JSON
+    (job_data.json)."""
     try:
-        text = Path(path).read_text()
-    except OSError:
+        text = folder.read_text(path)
+    except (OSError, ValueError):
         return None
     start = text.find("{")
     if start < 0:
@@ -32,6 +37,24 @@ def _read_json(path):
         return json.loads(text[start:])
     except ValueError:
         return None
+
+
+def _join(*parts):
+    return "/".join(p for p in parts if p not in ("", "."))
+
+
+def _walk(folder, path=""):
+    """Like ``os.walk`` over the job's folder: ``(path, dirnames, filenames)``,
+    top down; the caller may prune ``dirnames`` in place."""
+    try:
+        entries = folder.listdir(path)
+    except OSError:
+        return
+    dirnames = [e.name for e in entries if e.is_dir]
+    filenames = [e.name for e in entries if e.is_file]
+    yield path, dirnames, filenames
+    for name in dirnames:
+        yield from _walk(folder, _join(path, name))
 
 
 def _task_rows(manifest):
@@ -56,14 +79,14 @@ def _task_rows(manifest):
     return rows
 
 
-def _frames(checkpoint_path):
+def _frames(folder, checkpoint_path):
     """The running parallel loops in a checkpoint: ``{loop directory: state}``.
 
     A step's directory is its numbered id joined with "/" (``4``, or
     ``3/iter_1/2`` for a step inside an iteration of a loop), which is how the
     checkpoint names the loop.
     """
-    checkpoint = _read_json(checkpoint_path) or {}
+    checkpoint = _read_json(folder, checkpoint_path) or {}
     frames = {}
     for frame in checkpoint.get("position") or []:
         loop = frame.get("loop")
@@ -73,25 +96,25 @@ def _frames(checkpoint_path):
     return frames
 
 
-def _frame_for(base, loop):
+def _frame_for(folder, loop):
     """The checkpoint frame of the parallel loop in directory ``loop``.
 
     A loop nested in an iteration of another parallel loop is run by that
     iteration's own evaluator, so its frame is in the iteration's checkpoint
     (``<iteration>/_evaluator/checkpoint.json``), not the job's.
     """
-    parts = Path(loop).parts
+    parts = PurePosixPath(loop).parts
     for n in range(len(parts) - 1, 0, -1):
-        evaluator = base.joinpath(*parts[:n]) / "_evaluator" / "checkpoint.json"
-        if evaluator.exists():
-            return _frames(evaluator).get(loop)
-    return _frames(base / "checkpoint.json").get(loop)
+        evaluator = _join(*parts[:n], "_evaluator", "checkpoint.json")
+        if folder.is_file(evaluator):
+            return _frames(folder, evaluator).get(loop)
+    return _frames(folder, "checkpoint.json").get(loop)
 
 
-def _iteration_row(directory, name, frame):
-    evaluator = directory / name / "_evaluator"
-    data = _read_json(evaluator / "job_data.json") or {}
-    checkpoint = _read_json(evaluator / "checkpoint.json") or {}
+def _iteration_row(folder, directory, name, frame):
+    evaluator = _join(directory, name, "_evaluator")
+    data = _read_json(folder, _join(evaluator, "job_data.json")) or {}
+    checkpoint = _read_json(folder, _join(evaluator, "checkpoint.json")) or {}
     outcome = data.get("iteration") or checkpoint.get("iteration") or {}
     state = data.get("state") or checkpoint.get("state") or "queued"
     if outcome.get("done"):
@@ -156,19 +179,19 @@ def job_tasks(job_directory, max_depth=12, max_directories=MAX_DIRECTORIES):
     }
     if not base.is_dir():
         return result
+    folder = JobFolder(base)
     n_directories = 0
-    for dirpath, dirnames, filenames in os.walk(base):
+    for here, dirnames, filenames in _walk(folder):
         n_directories += 1
         if n_directories > max_directories:
             result["truncated"] = True
             break
-        here = Path(dirpath)
-        relative = here.relative_to(base)
-        depth = len(relative.parts)
+        relative = PurePosixPath(here or ".")
+        depth = len(PurePosixPath(here).parts)
         candidates = sorted(d for d in dirnames if d not in SKIP)
         wide = len(candidates) > WIDE
         if wide and not any(
-            (here / d / "_evaluator").is_dir() for d in candidates[:PROBE]
+            folder.is_dir(_join(here, d, "_evaluator")) for d in candidates[:PROBE]
         ):
             # Not a parallel loop: neither iterations to list nor searched
             result["not_searched"].append(
@@ -178,19 +201,21 @@ def job_tasks(job_directory, max_depth=12, max_directories=MAX_DIRECTORIES):
             candidates = []
         else:
             # A parallel loop: subdirectories that are iterations with evaluators
-            iterations = [d for d in candidates if (here / d / "_evaluator").is_dir()]
+            iterations = [
+                d for d in candidates if folder.is_dir(_join(here, d, "_evaluator"))
+            ]
         if iterations:
             loop = str(relative)
-            frame = _frame_for(base, loop)
-            rows = [_iteration_row(here, d, frame) for d in iterations]
+            frame = _frame_for(folder, loop)
+            rows = [_iteration_row(folder, here, d, frame) for d in iterations]
             rows.sort(
                 key=lambda r: (r.get("number") is None, r.get("number"), r["name"])
             )
             result["loops"].append(
                 {"loop": loop, "running": frame is not None, "iterations": rows}
             )
-        if here.name == "tasks" and "manifest.json" in filenames:
-            manifest = _read_json(here / "manifest.json") or {}
+        if relative.name == "tasks" and "manifest.json" in filenames:
+            manifest = _read_json(folder, _join(here, "manifest.json")) or {}
             rows = _task_rows(manifest)
             counts = {s: 0 for s in TASK_STATES}
             for row in rows:
@@ -199,6 +224,6 @@ def job_tasks(job_directory, max_depth=12, max_directories=MAX_DIRECTORIES):
                 {"step": str(relative.parent), "counts": counts, "tasks": rows}
             )
         dirnames[:] = candidates if depth < max_depth else []
-        if here.name == "tasks":
+        if relative.name == "tasks":
             dirnames[:] = []  # the task directories themselves hold no manifests
     return result

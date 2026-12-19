@@ -203,3 +203,31 @@ def test_the_search_stops_at_its_limit(tmp_path):
     make_job(job)
     result = job_tasks(job, max_directories=3)
     assert result["truncated"]
+
+
+def test_archived_iterations(tmp_path):
+    """After the loop, its successful iterations archived in seamm_iterations.zip
+    are still listed, with the tasks of the steps inside them."""
+    import os
+    import zipfile
+
+    job = tmp_path / "Job_000001"
+    make_job(job)
+    (job / "checkpoint.json").write_text(json.dumps({"position": []}))
+    loop = job / "4"
+    with zipfile.ZipFile(loop / "seamm_iterations.zip", "w") as z:
+        for name in ("iter_1", "iter_3"):
+            for dirpath, _, filenames in os.walk(loop / name):
+                for filename in filenames:
+                    path = Path(dirpath) / filename
+                    z.write(path, path.relative_to(loop).as_posix())
+            shutil.rmtree(loop / name)
+    assert sorted(p.name for p in loop.iterdir()) == ["iter_2", "seamm_iterations.zip"]
+
+    result = job_tasks(job)
+    assert {s["step"] for s in result["steps"]} == {"2", "4/iter_3/1"}
+    (found,) = result["loops"]
+    rows = {r["name"]: r for r in found["iterations"]}
+    assert sorted(rows) == ["iter_1", "iter_2", "iter_3"]
+    assert rows["iter_1"]["state"] == "finished"
+    assert rows["iter_3"]["state"] == "started"
