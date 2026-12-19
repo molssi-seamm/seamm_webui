@@ -7,7 +7,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" /><meta name="viewport" content="width=device-width, initial-scale=1" />
 
-    <title>seamm_webui package &#8212; seamm_webui 2026.12.19 documentation</title>
+    <title>seamm_webui package &#8212; seamm_webui 2026.12.19.1 documentation</title>
   
   
   
@@ -48,7 +48,7 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
 })(window,document,'script','dataLayer','GTM-PQXXTJ2');</script>
 <!-- End Google Tag Manager -->
 
-    <script src="../_static/documentation_options.js?v=9738cb86"></script>
+    <script src="../_static/documentation_options.js?v=408d1ef6"></script>
     <script src="../_static/doctools.js?v=fd6eb6e6"></script>
     <script src="../_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script src="../_static/clipboard.min.js?v=a7894cd8"></script>
@@ -64,7 +64,7 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="color-scheme" content="light dark"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="2026.12.19" />
+  <meta name="docsearch:version" content="2026.12.19.1" />
   
     
     <script src="../_static/searchtools.js"></script>
@@ -955,6 +955,8 @@ queues at all, the same “feature doesn’t exist” convention
 (<code class="docutils literal notranslate"><span class="pre">&lt;loop&gt;/&lt;iteration&gt;/_evaluator/</span></code>, each with its <code class="docutils literal notranslate"><span class="pre">job_data.json</span></code> and
 <code class="docutils literal notranslate"><span class="pre">checkpoint.json</span></code>), and the job’s own checkpoint, whose frame for a running
 parallel loop says which iterations are merged and which failed. No database.</p>
+<p>The job’s folder is read through <code class="docutils literal notranslate"><span class="pre">seamm_util.job_files</span></code>, so the iterations of a
+loop archived in its <code class="docutils literal notranslate"><span class="pre">seamm_iterations.zip</span></code> are read as if they were on disk.</p>
 <dl class="py data">
 <dt class="sig sig-object py" id="seamm_webui.tasks_view.MAX_DIRECTORIES">
 <span class="sig-prename descclassname"><span class="pre">seamm_webui.tasks_view.</span></span><span class="sig-name descname"><span class="pre">MAX_DIRECTORIES</span></span><span class="property"><span class="w"> </span><span class="p"><span class="pre">=</span></span><span class="w"> </span><span class="pre">5000</span></span><a class="headerlink" href="#seamm_webui.tasks_view.MAX_DIRECTORIES" title="Link to this definition">#</a></dt>

@@ -7,7 +7,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" /><meta name="viewport" content="width=device-width, initial-scale=1" />
 
-    <title>History &#8212; seamm_webui 2026.12.19 documentation</title>
+    <title>History &#8212; seamm_webui 2026.12.19.1 documentation</title>
   
   
   
@@ -48,7 +48,7 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
 })(window,document,'script','dataLayer','GTM-PQXXTJ2');</script>
 <!-- End Google Tag Manager -->
 
-    <script src="_static/documentation_options.js?v=9738cb86"></script>
+    <script src="_static/documentation_options.js?v=408d1ef6"></script>
     <script src="_static/doctools.js?v=fd6eb6e6"></script>
     <script src="_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script src="_static/clipboard.min.js?v=a7894cd8"></script>
@@ -63,7 +63,7 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="color-scheme" content="light dark"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="2026.12.19" />
+  <meta name="docsearch:version" content="2026.12.19.1" />
   
     
     <script src="_static/searchtools.js"></script>
@@ -506,6 +506,17 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
   <section id="history">
 <h1>History<a class="headerlink" href="#history" title="Link to this heading">#</a></h1>
 <dl class="simple">
+<dt>2026.12.19.1 – Archived loop iterations shown as if on disk</dt><dd><ul class="simple">
+<li><p>The iterations of a finished loop can be archived in one zip file in the loop’s
+folder, <code class="docutils literal notranslate"><span class="pre">seamm_iterations.zip</span></code>, instead of hundreds of thousands of small
+files. The file tree, file contents (whole, head or tail), downloads and the
+Tasks tab now read the job’s folder through <code class="docutils literal notranslate"><span class="pre">seamm_util.job_files</span></code>, so those
+iterations are listed, shown and downloaded as if they were on disk, straight
+from the zip. In a listing, <code class="docutils literal notranslate"><span class="pre">archived</span></code> says which entries are in a zip; the
+file tree names the zip when hovering over them.</p></li>
+<li><p>Requires seamm-util 2026.12.19.</p></li>
+</ul>
+</dd>
 <dt>2026.12.19 – Jobs with very many files open at once</dt><dd><ul class="simple">
 <li><p>The file tree reads one folder at a time, when it is opened, instead of listing
 every file in the job first. A job with a long loop (ChemAI’s Hydrocarbons jobs

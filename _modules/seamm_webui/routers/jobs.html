@@ -6,7 +6,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>seamm_webui.routers.jobs &#8212; seamm_webui 2026.12.19 documentation</title>
+    <title>seamm_webui.routers.jobs &#8212; seamm_webui 2026.12.19.1 documentation</title>
   
   
   
@@ -47,7 +47,7 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
 })(window,document,'script','dataLayer','GTM-PQXXTJ2');</script>
 <!-- End Google Tag Manager -->
 
-    <script src="../../../_static/documentation_options.js?v=9738cb86"></script>
+    <script src="../../../_static/documentation_options.js?v=408d1ef6"></script>
     <script src="../../../_static/doctools.js?v=fd6eb6e6"></script>
     <script src="../../../_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script src="../../../_static/clipboard.min.js?v=a7894cd8"></script>
@@ -61,7 +61,7 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="color-scheme" content="light dark"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="2026.12.19" />
+  <meta name="docsearch:version" content="2026.12.19.1" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -493,7 +493,7 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
 <span class="sd">as-is.</span>
 <span class="sd">"""</span>
 
-<span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">collections</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">shutil</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">time</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">pathlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">Path</span>
@@ -509,9 +509,10 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
     <span class="n">Response</span><span class="p">,</span>
     <span class="n">UploadFile</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">fastapi.responses</span><span class="w"> </span><span class="kn">import</span> <span class="n">FileResponse</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">fastapi.responses</span><span class="w"> </span><span class="kn">import</span> <span class="n">FileResponse</span><span class="p">,</span> <span class="n">StreamingResponse</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">pydantic</span><span class="w"> </span><span class="kn">import</span> <span class="n">BaseModel</span><span class="p">,</span> <span class="n">Field</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">seamm_scheduler.stage</span><span class="w"> </span><span class="kn">import</span> <span class="n">STAGE_LOCK_FILENAME</span><span class="p">,</span> <span class="n">StageError</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">seamm_util.job_files</span><span class="w"> </span><span class="kn">import</span> <span class="n">JobFolder</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">seamm_webui.auth</span><span class="w"> </span><span class="kn">import</span> <span class="n">require_permission</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">seamm_webui.paths</span><span class="w"> </span><span class="kn">import</span> <span class="n">contained</span>
@@ -612,18 +613,25 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
     <span class="n">ds</span><span class="o">.</span><span class="n">Session</span><span class="o">.</span><span class="n">delete</span><span class="p">(</span><span class="n">job</span><span class="p">)</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_resolve_job_file</span><span class="p">(</span><span class="n">job</span><span class="p">,</span> <span class="n">filename</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Path</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Resolve ``filename`` under the job's directory, guarding against</span>
-<span class="sd">    traversal outside it on the resolved paths (see ``seamm_webui.paths``), not</span>
-<span class="sd">    a substring check like the old dashboard's ``"../" in filename``, which can</span>
-<span class="sd">    be bypassed by how the traversal is encoded.</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_job_entry</span><span class="p">(</span><span class="n">job</span><span class="p">,</span> <span class="n">filename</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">kind</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"file"</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""A file (or folder) of the job, through ``seamm_util.job_files``, so that the</span>
+<span class="sd">    iterations of a loop archived in ``seamm_iterations.zip`` are found as if they</span>
+<span class="sd">    were on disk. Returns ``(JobFolder, Entry)``.</span>
+
+<span class="sd">    Paths that would leave the job's folder (``..``, an absolute path, a link</span>
+<span class="sd">    pointing outside) are refused with 403, as before.</span>
 <span class="sd">    """</span>
-    <span class="n">target</span> <span class="o">=</span> <span class="n">contained</span><span class="p">(</span><span class="n">job</span><span class="o">.</span><span class="n">path</span><span class="p">,</span> <span class="n">filename</span><span class="p">)</span>
-    <span class="k">if</span> <span class="n">target</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="n">folder</span> <span class="o">=</span> <span class="n">JobFolder</span><span class="p">(</span><span class="n">job</span><span class="o">.</span><span class="n">path</span><span class="p">)</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="n">entry</span> <span class="o">=</span> <span class="n">folder</span><span class="o">.</span><span class="n">stat</span><span class="p">(</span><span class="n">filename</span><span class="p">)</span>
+    <span class="k">except</span> <span class="ne">PermissionError</span><span class="p">:</span>
         <span class="k">raise</span> <span class="n">HTTPException</span><span class="p">(</span><span class="n">status_code</span><span class="o">=</span><span class="mi">403</span><span class="p">,</span> <span class="n">detail</span><span class="o">=</span><span class="s2">"Invalid filename"</span><span class="p">)</span>
-    <span class="k">if</span> <span class="ow">not</span> <span class="n">target</span><span class="o">.</span><span class="n">is_file</span><span class="p">():</span>
-        <span class="k">raise</span> <span class="n">HTTPException</span><span class="p">(</span><span class="n">status_code</span><span class="o">=</span><span class="mi">404</span><span class="p">,</span> <span class="n">detail</span><span class="o">=</span><span class="s2">"File not found"</span><span class="p">)</span>
-    <span class="k">return</span> <span class="n">target</span>
+    <span class="k">except</span> <span class="p">(</span><span class="ne">FileNotFoundError</span><span class="p">,</span> <span class="ne">NotADirectoryError</span><span class="p">):</span>
+        <span class="n">entry</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="k">if</span> <span class="n">entry</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">entry</span><span class="o">.</span><span class="n">type</span> <span class="o">!=</span> <span class="n">kind</span><span class="p">:</span>
+        <span class="n">detail</span> <span class="o">=</span> <span class="s2">"File not found"</span> <span class="k">if</span> <span class="n">kind</span> <span class="o">==</span> <span class="s2">"file"</span> <span class="k">else</span> <span class="s2">"Folder not found"</span>
+        <span class="k">raise</span> <span class="n">HTTPException</span><span class="p">(</span><span class="n">status_code</span><span class="o">=</span><span class="mi">404</span><span class="p">,</span> <span class="n">detail</span><span class="o">=</span><span class="n">detail</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">folder</span><span class="p">,</span> <span class="n">entry</span>
 
 
 <div class="viewcode-block" id="list_jobs">
@@ -1012,45 +1020,14 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
 <span class="n">MAX_DIR_ENTRIES</span> <span class="o">=</span> <span class="mi">10_000</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_scandir_sorted</span><span class="p">(</span><span class="n">directory</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">"""The entries of a directory, sorted by name; none if it cannot be read."""</span>
-    <span class="k">try</span><span class="p">:</span>
-        <span class="k">with</span> <span class="n">os</span><span class="o">.</span><span class="n">scandir</span><span class="p">(</span><span class="n">directory</span><span class="p">)</span> <span class="k">as</span> <span class="n">it</span><span class="p">:</span>
-            <span class="k">return</span> <span class="nb">sorted</span><span class="p">(</span><span class="n">it</span><span class="p">,</span> <span class="n">key</span><span class="o">=</span><span class="k">lambda</span> <span class="n">entry</span><span class="p">:</span> <span class="n">entry</span><span class="o">.</span><span class="n">name</span><span class="p">)</span>
-    <span class="k">except</span> <span class="ne">OSError</span><span class="p">:</span>
-        <span class="k">return</span> <span class="p">[]</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">_walk_files</span><span class="p">(</span><span class="n">directory</span><span class="p">,</span> <span class="n">depth</span><span class="p">,</span> <span class="n">level</span><span class="o">=</span><span class="mi">1</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">"""The files under a directory, as ``(path, size)``, in sorted order.</span>
-
-<span class="sd">    One ``scandir`` per directory and one ``stat`` per file. It is a generator,</span>
-<span class="sd">    so a caller that wants only the first files stops the walk there. Symbolic</span>
-<span class="sd">    links to directories are not followed, as with ``os.walk``.</span>
-<span class="sd">    """</span>
-    <span class="k">for</span> <span class="n">entry</span> <span class="ow">in</span> <span class="n">_scandir_sorted</span><span class="p">(</span><span class="n">directory</span><span class="p">):</span>
-        <span class="k">try</span><span class="p">:</span>
-            <span class="k">if</span> <span class="n">entry</span><span class="o">.</span><span class="n">is_dir</span><span class="p">():</span>
-                <span class="k">if</span> <span class="ow">not</span> <span class="n">entry</span><span class="o">.</span><span class="n">is_symlink</span><span class="p">()</span> <span class="ow">and</span> <span class="p">(</span><span class="n">depth</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">level</span> <span class="o">&lt;</span> <span class="n">depth</span><span class="p">):</span>
-                    <span class="k">yield from</span> <span class="n">_walk_files</span><span class="p">(</span><span class="n">entry</span><span class="o">.</span><span class="n">path</span><span class="p">,</span> <span class="n">depth</span><span class="p">,</span> <span class="n">level</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span>
-            <span class="k">elif</span> <span class="n">entry</span><span class="o">.</span><span class="n">is_file</span><span class="p">():</span>
-                <span class="k">yield</span> <span class="n">Path</span><span class="p">(</span><span class="n">entry</span><span class="o">.</span><span class="n">path</span><span class="p">),</span> <span class="n">entry</span><span class="o">.</span><span class="n">stat</span><span class="p">()</span><span class="o">.</span><span class="n">st_size</span>
-        <span class="k">except</span> <span class="ne">OSError</span><span class="p">:</span>
-            <span class="k">continue</span>  <span class="c1"># removed while listing, or unreadable</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">_resolve_job_dir</span><span class="p">(</span><span class="n">job</span><span class="p">,</span> <span class="n">path</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">"""The real path of a folder in the job's directory, and its path relative</span>
-<span class="sd">    to the job's directory ("" for the job's directory itself)."""</span>
-    <span class="n">base</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">realpath</span><span class="p">(</span><span class="n">job</span><span class="o">.</span><span class="n">path</span><span class="p">)</span>
-    <span class="k">if</span> <span class="n">path</span> <span class="ow">in</span> <span class="p">(</span><span class="kc">None</span><span class="p">,</span> <span class="s2">""</span><span class="p">,</span> <span class="s2">"."</span><span class="p">,</span> <span class="s2">"/"</span><span class="p">):</span>
-        <span class="k">return</span> <span class="n">Path</span><span class="p">(</span><span class="n">base</span><span class="p">),</span> <span class="s2">""</span>
-    <span class="n">target</span> <span class="o">=</span> <span class="n">contained</span><span class="p">(</span><span class="n">base</span><span class="p">,</span> <span class="n">path</span><span class="p">)</span>
-    <span class="k">if</span> <span class="n">target</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="k">raise</span> <span class="n">HTTPException</span><span class="p">(</span><span class="n">status_code</span><span class="o">=</span><span class="mi">403</span><span class="p">,</span> <span class="n">detail</span><span class="o">=</span><span class="s2">"Invalid path"</span><span class="p">)</span>
-    <span class="k">if</span> <span class="ow">not</span> <span class="n">target</span><span class="o">.</span><span class="n">is_dir</span><span class="p">():</span>
-        <span class="k">raise</span> <span class="n">HTTPException</span><span class="p">(</span><span class="n">status_code</span><span class="o">=</span><span class="mi">404</span><span class="p">,</span> <span class="n">detail</span><span class="o">=</span><span class="s2">"Folder not found"</span><span class="p">)</span>
-    <span class="k">return</span> <span class="n">target</span><span class="p">,</span> <span class="n">Path</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">relpath</span><span class="p">(</span><span class="n">target</span><span class="p">,</span> <span class="n">base</span><span class="p">))</span><span class="o">.</span><span class="n">as_posix</span><span class="p">()</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_entry_json</span><span class="p">(</span><span class="n">entry</span><span class="p">):</span>
+    <span class="k">return</span> <span class="p">{</span>
+        <span class="s2">"name"</span><span class="p">:</span> <span class="n">entry</span><span class="o">.</span><span class="n">name</span><span class="p">,</span>
+        <span class="s2">"path"</span><span class="p">:</span> <span class="n">entry</span><span class="o">.</span><span class="n">path</span><span class="p">,</span>
+        <span class="s2">"type"</span><span class="p">:</span> <span class="n">entry</span><span class="o">.</span><span class="n">type</span><span class="p">,</span>
+        <span class="s2">"size"</span><span class="p">:</span> <span class="n">entry</span><span class="o">.</span><span class="n">size</span><span class="p">,</span>
+        <span class="s2">"archived"</span><span class="p">:</span> <span class="n">entry</span><span class="o">.</span><span class="n">archive</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="p">}</span>
 
 
 <div class="viewcode-block" id="list_job_files">
@@ -1069,7 +1046,9 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
 
 <span class="sd">    ``path`` lists only the files under that folder of the job (the paths are</span>
 <span class="sd">    still relative to the job's directory). ``depth`` limits how many levels</span>
-<span class="sd">    down to look (1: only the files in the folder itself).</span>
+<span class="sd">    down to look (1: only the files in the folder itself). The iterations of a</span>
+<span class="sd">    loop archived in its ``seamm_iterations.zip`` are listed as if they were on</span>
+<span class="sd">    disk.</span>
 
 <span class="sd">    At most ``limit`` files are returned, the first in sorted order; when there</span>
 <span class="sd">    are more, the response has the header ``X-Truncated: true``. For a job with</span>
@@ -1079,15 +1058,18 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
 
     <span class="k">if</span> <span class="ow">not</span> <span class="n">Path</span><span class="p">(</span><span class="n">job</span><span class="o">.</span><span class="n">path</span><span class="p">)</span><span class="o">.</span><span class="n">is_dir</span><span class="p">():</span>
         <span class="k">return</span> <span class="p">[]</span>
-    <span class="n">top</span><span class="p">,</span> <span class="n">_relative</span> <span class="o">=</span> <span class="n">_resolve_job_dir</span><span class="p">(</span><span class="n">job</span><span class="p">,</span> <span class="n">path</span><span class="p">)</span>
-    <span class="n">base</span> <span class="o">=</span> <span class="n">Path</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">realpath</span><span class="p">(</span><span class="n">job</span><span class="o">.</span><span class="n">path</span><span class="p">))</span>
+    <span class="n">folder</span> <span class="o">=</span> <span class="n">JobFolder</span><span class="p">(</span><span class="n">job</span><span class="o">.</span><span class="n">path</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">path</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">(</span><span class="kc">None</span><span class="p">,</span> <span class="s2">""</span><span class="p">,</span> <span class="s2">"."</span><span class="p">,</span> <span class="s2">"/"</span><span class="p">):</span>
+        <span class="n">_job_entry</span><span class="p">(</span><span class="n">job</span><span class="p">,</span> <span class="n">path</span><span class="p">,</span> <span class="n">kind</span><span class="o">=</span><span class="s2">"dir"</span><span class="p">)</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="n">path</span> <span class="o">=</span> <span class="s2">""</span>
 
     <span class="n">files</span> <span class="o">=</span> <span class="p">[]</span>
-    <span class="k">for</span> <span class="n">file_path</span><span class="p">,</span> <span class="n">size</span> <span class="ow">in</span> <span class="n">_walk_files</span><span class="p">(</span><span class="n">top</span><span class="p">,</span> <span class="n">depth</span><span class="p">):</span>
+    <span class="k">for</span> <span class="n">entry</span> <span class="ow">in</span> <span class="n">folder</span><span class="o">.</span><span class="n">walk</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="n">max_depth</span><span class="o">=</span><span class="n">depth</span><span class="p">):</span>
         <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">files</span><span class="p">)</span> <span class="o">&gt;=</span> <span class="n">limit</span><span class="p">:</span>
             <span class="n">response</span><span class="o">.</span><span class="n">headers</span><span class="p">[</span><span class="s2">"X-Truncated"</span><span class="p">]</span> <span class="o">=</span> <span class="s2">"true"</span>
             <span class="k">break</span>
-        <span class="n">files</span><span class="o">.</span><span class="n">append</span><span class="p">({</span><span class="s2">"path"</span><span class="p">:</span> <span class="n">file_path</span><span class="o">.</span><span class="n">relative_to</span><span class="p">(</span><span class="n">base</span><span class="p">)</span><span class="o">.</span><span class="n">as_posix</span><span class="p">(),</span> <span class="s2">"size"</span><span class="p">:</span> <span class="n">size</span><span class="p">})</span>
+        <span class="n">files</span><span class="o">.</span><span class="n">append</span><span class="p">({</span><span class="s2">"path"</span><span class="p">:</span> <span class="n">entry</span><span class="o">.</span><span class="n">path</span><span class="p">,</span> <span class="s2">"size"</span><span class="p">:</span> <span class="n">entry</span><span class="o">.</span><span class="n">size</span><span class="p">})</span>
     <span class="k">return</span> <span class="n">files</span></div>
 
 
@@ -1107,47 +1089,31 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
 <span class="sd">    A job with hundreds of thousands of files (a long loop's iterations) opens</span>
 <span class="sd">    at once this way, and the file tree reads each folder when it is opened.</span>
 <span class="sd">    ``path`` is the folder, relative to the job's directory ("" for the job's</span>
-<span class="sd">    directory itself).</span>
+<span class="sd">    directory itself). The iterations of a loop archived in its</span>
+<span class="sd">    ``seamm_iterations.zip`` appear as if they were on disk.</span>
 
-<span class="sd">    Returns ``{"path", "entries": [{"name", "path", "type", "size"}],</span>
-<span class="sd">    "truncated"}``: ``type`` is "file" or "dir", ``size`` is None for a folder,</span>
-<span class="sd">    and ``truncated`` says the folder has more than ``limit`` entries, of which</span>
-<span class="sd">    the first ``limit`` by name are listed.</span>
+<span class="sd">    Returns ``{"path", "entries": [{"name", "path", "type", "size",</span>
+<span class="sd">    "archived"}], "truncated"}``: ``type`` is "file" or "dir", ``size`` is None</span>
+<span class="sd">    for a folder, ``archived`` says the entry is in a zip, and ``truncated``</span>
+<span class="sd">    says the folder has more than ``limit`` entries, of which the first</span>
+<span class="sd">    ``limit`` by name are listed.</span>
 <span class="sd">    """</span>
     <span class="n">job</span> <span class="o">=</span> <span class="n">_get_job_or_404</span><span class="p">(</span><span class="n">job_id</span><span class="p">)</span>
 
     <span class="k">if</span> <span class="ow">not</span> <span class="n">Path</span><span class="p">(</span><span class="n">job</span><span class="o">.</span><span class="n">path</span><span class="p">)</span><span class="o">.</span><span class="n">is_dir</span><span class="p">():</span>
         <span class="k">return</span> <span class="p">{</span><span class="s2">"path"</span><span class="p">:</span> <span class="s2">""</span><span class="p">,</span> <span class="s2">"entries"</span><span class="p">:</span> <span class="p">[],</span> <span class="s2">"truncated"</span><span class="p">:</span> <span class="kc">False</span><span class="p">}</span>
-    <span class="n">folder</span><span class="p">,</span> <span class="n">relative</span> <span class="o">=</span> <span class="n">_resolve_job_dir</span><span class="p">(</span><span class="n">job</span><span class="p">,</span> <span class="n">path</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">path</span> <span class="ow">in</span> <span class="p">(</span><span class="kc">None</span><span class="p">,</span> <span class="s2">""</span><span class="p">,</span> <span class="s2">"."</span><span class="p">,</span> <span class="s2">"/"</span><span class="p">):</span>
+        <span class="n">folder</span><span class="p">,</span> <span class="n">relative</span> <span class="o">=</span> <span class="n">JobFolder</span><span class="p">(</span><span class="n">job</span><span class="o">.</span><span class="n">path</span><span class="p">),</span> <span class="s2">""</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="n">folder</span><span class="p">,</span> <span class="n">entry</span> <span class="o">=</span> <span class="n">_job_entry</span><span class="p">(</span><span class="n">job</span><span class="p">,</span> <span class="n">path</span><span class="p">,</span> <span class="n">kind</span><span class="o">=</span><span class="s2">"dir"</span><span class="p">)</span>
+        <span class="n">relative</span> <span class="o">=</span> <span class="n">entry</span><span class="o">.</span><span class="n">path</span>
 
-    <span class="n">entries</span> <span class="o">=</span> <span class="p">[]</span>
-    <span class="n">scanned</span> <span class="o">=</span> <span class="n">_scandir_sorted</span><span class="p">(</span><span class="n">folder</span><span class="p">)</span>
-    <span class="k">for</span> <span class="n">entry</span> <span class="ow">in</span> <span class="n">scanned</span><span class="p">[:</span><span class="n">limit</span><span class="p">]:</span>
-        <span class="n">entry_path</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">relative</span><span class="si">}</span><span class="s2">/</span><span class="si">{</span><span class="n">entry</span><span class="o">.</span><span class="n">name</span><span class="si">}</span><span class="s2">"</span> <span class="k">if</span> <span class="n">relative</span> <span class="k">else</span> <span class="n">entry</span><span class="o">.</span><span class="n">name</span>
-        <span class="k">try</span><span class="p">:</span>
-            <span class="k">if</span> <span class="n">entry</span><span class="o">.</span><span class="n">is_dir</span><span class="p">():</span>
-                <span class="k">if</span> <span class="n">entry</span><span class="o">.</span><span class="n">is_symlink</span><span class="p">():</span>
-                    <span class="k">continue</span>  <span class="c1"># not followed, as in the flat list</span>
-                <span class="n">entries</span><span class="o">.</span><span class="n">append</span><span class="p">(</span>
-                    <span class="p">{</span>
-                        <span class="s2">"name"</span><span class="p">:</span> <span class="n">entry</span><span class="o">.</span><span class="n">name</span><span class="p">,</span>
-                        <span class="s2">"path"</span><span class="p">:</span> <span class="n">entry_path</span><span class="p">,</span>
-                        <span class="s2">"type"</span><span class="p">:</span> <span class="s2">"dir"</span><span class="p">,</span>
-                        <span class="s2">"size"</span><span class="p">:</span> <span class="kc">None</span><span class="p">,</span>
-                    <span class="p">}</span>
-                <span class="p">)</span>
-            <span class="k">elif</span> <span class="n">entry</span><span class="o">.</span><span class="n">is_file</span><span class="p">():</span>
-                <span class="n">entries</span><span class="o">.</span><span class="n">append</span><span class="p">(</span>
-                    <span class="p">{</span>
-                        <span class="s2">"name"</span><span class="p">:</span> <span class="n">entry</span><span class="o">.</span><span class="n">name</span><span class="p">,</span>
-                        <span class="s2">"path"</span><span class="p">:</span> <span class="n">entry_path</span><span class="p">,</span>
-                        <span class="s2">"type"</span><span class="p">:</span> <span class="s2">"file"</span><span class="p">,</span>
-                        <span class="s2">"size"</span><span class="p">:</span> <span class="n">entry</span><span class="o">.</span><span class="n">stat</span><span class="p">()</span><span class="o">.</span><span class="n">st_size</span><span class="p">,</span>
-                    <span class="p">}</span>
-                <span class="p">)</span>
-        <span class="k">except</span> <span class="ne">OSError</span><span class="p">:</span>
-            <span class="k">continue</span>
-    <span class="k">return</span> <span class="p">{</span><span class="s2">"path"</span><span class="p">:</span> <span class="n">relative</span><span class="p">,</span> <span class="s2">"entries"</span><span class="p">:</span> <span class="n">entries</span><span class="p">,</span> <span class="s2">"truncated"</span><span class="p">:</span> <span class="nb">len</span><span class="p">(</span><span class="n">scanned</span><span class="p">)</span> <span class="o">&gt;</span> <span class="n">limit</span><span class="p">}</span></div>
+    <span class="n">listing</span> <span class="o">=</span> <span class="n">folder</span><span class="o">.</span><span class="n">listdir</span><span class="p">(</span><span class="n">relative</span><span class="p">)</span>
+    <span class="k">return</span> <span class="p">{</span>
+        <span class="s2">"path"</span><span class="p">:</span> <span class="n">relative</span><span class="p">,</span>
+        <span class="s2">"entries"</span><span class="p">:</span> <span class="p">[</span><span class="n">_entry_json</span><span class="p">(</span><span class="n">e</span><span class="p">)</span> <span class="k">for</span> <span class="n">e</span> <span class="ow">in</span> <span class="n">listing</span><span class="p">[:</span><span class="n">limit</span><span class="p">]],</span>
+        <span class="s2">"truncated"</span><span class="p">:</span> <span class="nb">len</span><span class="p">(</span><span class="n">listing</span><span class="p">)</span> <span class="o">&gt;</span> <span class="n">limit</span><span class="p">,</span>
+    <span class="p">}</span></div>
 
 
 
@@ -1156,7 +1122,7 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
 <span class="sd">    directory. Strips a leading "job:" prefix -- seamm_dashboard_client's</span>
 <span class="sd">    safe_filename() always adds one (e.g. "job:data/foo.xyz"; see</span>
 <span class="sd">    Dashboard.submit()/put_file() there) -- and guards against traversal</span>
-<span class="sd">    outside the job directory the same way _resolve_job_file guards</span>
+<span class="sd">    outside the job directory the same way _job_entry guards</span>
 <span class="sd">    downloads, just for a write target rather than a required-to-exist</span>
 <span class="sd">    read.</span>
 <span class="sd">    """</span>
@@ -1200,28 +1166,58 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
 <span class="k">def</span><span class="w"> </span><span class="nf">download_job_file</span><span class="p">(</span>
     <span class="n">job_id</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">filename</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">_</span><span class="p">:</span> <span class="kc">None</span> <span class="o">=</span> <span class="n">Depends</span><span class="p">(</span><span class="n">require_permission</span><span class="p">(</span><span class="s2">"read"</span><span class="p">))</span>
 <span class="p">):</span>
-<span class="w">    </span><span class="sd">"""Download a single file from the job's directory as an attachment."""</span>
+<span class="w">    </span><span class="sd">"""Download a single file from the job's directory as an attachment.</span>
+
+<span class="sd">    A file in a loop's ``seamm_iterations.zip`` is streamed straight from the</span>
+<span class="sd">    zip.</span>
+<span class="sd">    """</span>
     <span class="n">job</span> <span class="o">=</span> <span class="n">_get_job_or_404</span><span class="p">(</span><span class="n">job_id</span><span class="p">)</span>
-    <span class="n">target</span> <span class="o">=</span> <span class="n">_resolve_job_file</span><span class="p">(</span><span class="n">job</span><span class="p">,</span> <span class="n">filename</span><span class="p">)</span>
-    <span class="k">return</span> <span class="n">FileResponse</span><span class="p">(</span><span class="n">target</span><span class="p">,</span> <span class="n">filename</span><span class="o">=</span><span class="n">target</span><span class="o">.</span><span class="n">name</span><span class="p">)</span></div>
+    <span class="n">folder</span><span class="p">,</span> <span class="n">entry</span> <span class="o">=</span> <span class="n">_job_entry</span><span class="p">(</span><span class="n">job</span><span class="p">,</span> <span class="n">filename</span><span class="p">)</span>
+    <span class="n">real</span> <span class="o">=</span> <span class="n">folder</span><span class="o">.</span><span class="n">real_path</span><span class="p">(</span><span class="n">entry</span><span class="o">.</span><span class="n">path</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">real</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">FileResponse</span><span class="p">(</span><span class="n">real</span><span class="p">,</span> <span class="n">filename</span><span class="o">=</span><span class="n">entry</span><span class="o">.</span><span class="n">name</span><span class="p">)</span>
+    <span class="n">stream</span> <span class="o">=</span> <span class="n">folder</span><span class="o">.</span><span class="n">open</span><span class="p">(</span><span class="n">entry</span><span class="o">.</span><span class="n">path</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">chunks</span><span class="p">():</span>
+        <span class="k">with</span> <span class="n">stream</span><span class="p">:</span>
+            <span class="k">while</span> <span class="n">block</span> <span class="o">:=</span> <span class="n">stream</span><span class="o">.</span><span class="n">read</span><span class="p">(</span><span class="mi">1</span> <span class="o">&lt;&lt;</span> <span class="mi">20</span><span class="p">):</span>
+                <span class="k">yield</span> <span class="n">block</span>
+
+    <span class="k">return</span> <span class="n">StreamingResponse</span><span class="p">(</span>
+        <span class="n">chunks</span><span class="p">(),</span>
+        <span class="n">media_type</span><span class="o">=</span><span class="s2">"application/octet-stream"</span><span class="p">,</span>
+        <span class="n">headers</span><span class="o">=</span><span class="p">{</span>
+            <span class="s2">"Content-Disposition"</span><span class="p">:</span> <span class="n">_attachment</span><span class="p">(</span><span class="n">entry</span><span class="o">.</span><span class="n">name</span><span class="p">),</span>
+            <span class="s2">"Content-Length"</span><span class="p">:</span> <span class="nb">str</span><span class="p">(</span><span class="n">entry</span><span class="o">.</span><span class="n">size</span><span class="p">),</span>
+        <span class="p">},</span>
+    <span class="p">)</span></div>
 
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_count_lines</span><span class="p">(</span><span class="n">path</span><span class="p">):</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_attachment</span><span class="p">(</span><span class="n">name</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""A Content-Disposition header for downloading a file called ``name``."""</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">urllib.parse</span><span class="w"> </span><span class="kn">import</span> <span class="n">quote</span>
+
+    <span class="k">if</span> <span class="n">name</span><span class="o">.</span><span class="n">isascii</span><span class="p">()</span> <span class="ow">and</span> <span class="s1">'"'</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">name</span> <span class="ow">and</span> <span class="s2">"</span><span class="se">\\</span><span class="s2">"</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">name</span><span class="p">:</span>
+        <span class="k">return</span> <span class="sa">f</span><span class="s1">'attachment; filename="</span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s1">"'</span>
+    <span class="k">return</span> <span class="sa">f</span><span class="s2">"attachment; filename*=utf-8''</span><span class="si">{</span><span class="n">quote</span><span class="p">(</span><span class="n">name</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_count_lines</span><span class="p">(</span><span class="n">opener</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""The number of lines in a file, read in blocks."""</span>
     <span class="n">n</span> <span class="o">=</span> <span class="mi">0</span>
     <span class="n">last</span> <span class="o">=</span> <span class="sa">b</span><span class="s2">"</span><span class="se">\n</span><span class="s2">"</span>
-    <span class="k">with</span> <span class="nb">open</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="s2">"rb"</span><span class="p">)</span> <span class="k">as</span> <span class="n">fd</span><span class="p">:</span>
+    <span class="k">with</span> <span class="n">opener</span><span class="p">()</span> <span class="k">as</span> <span class="n">fd</span><span class="p">:</span>
         <span class="k">while</span> <span class="n">block</span> <span class="o">:=</span> <span class="n">fd</span><span class="o">.</span><span class="n">read</span><span class="p">(</span><span class="mi">1</span> <span class="o">&lt;&lt;</span> <span class="mi">20</span><span class="p">):</span>
             <span class="n">n</span> <span class="o">+=</span> <span class="n">block</span><span class="o">.</span><span class="n">count</span><span class="p">(</span><span class="sa">b</span><span class="s2">"</span><span class="se">\n</span><span class="s2">"</span><span class="p">)</span>
             <span class="n">last</span> <span class="o">=</span> <span class="n">block</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">:]</span>
     <span class="k">return</span> <span class="n">n</span> <span class="o">+</span> <span class="p">(</span><span class="mi">0</span> <span class="k">if</span> <span class="n">last</span> <span class="o">==</span> <span class="sa">b</span><span class="s2">"</span><span class="se">\n</span><span class="s2">"</span> <span class="k">else</span> <span class="mi">1</span><span class="p">)</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_head_lines</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="n">n</span><span class="p">):</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_head_lines</span><span class="p">(</span><span class="n">opener</span><span class="p">,</span> <span class="n">n</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""The first ``n`` lines of a file, as bytes."""</span>
     <span class="n">lines</span> <span class="o">=</span> <span class="p">[]</span>
-    <span class="k">with</span> <span class="nb">open</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="s2">"rb"</span><span class="p">)</span> <span class="k">as</span> <span class="n">fd</span><span class="p">:</span>
+    <span class="k">with</span> <span class="n">opener</span><span class="p">()</span> <span class="k">as</span> <span class="n">fd</span><span class="p">:</span>
         <span class="k">for</span> <span class="n">line</span> <span class="ow">in</span> <span class="n">fd</span><span class="p">:</span>
             <span class="n">lines</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">line</span><span class="p">)</span>
             <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">lines</span><span class="p">)</span> <span class="o">&gt;=</span> <span class="n">n</span><span class="p">:</span>
@@ -1229,14 +1225,26 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
     <span class="k">return</span> <span class="sa">b</span><span class="s2">""</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">lines</span><span class="p">)</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_tail_lines</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="n">n</span><span class="p">,</span> <span class="n">skip</span><span class="o">=</span><span class="mi">0</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">"""The last ``n`` lines of a file, as bytes, read backwards in blocks; none of</span>
-<span class="sd">    the first ``skip`` lines (a header) are included."""</span>
-    <span class="n">size</span> <span class="o">=</span> <span class="n">path</span><span class="o">.</span><span class="n">stat</span><span class="p">()</span><span class="o">.</span><span class="n">st_size</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_tail_lines</span><span class="p">(</span><span class="n">opener</span><span class="p">,</span> <span class="n">size</span><span class="p">,</span> <span class="n">n</span><span class="p">,</span> <span class="n">skip</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span> <span class="n">seekable</span><span class="o">=</span><span class="kc">True</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""The last ``n`` lines of a file, as bytes; none of the first ``skip`` lines</span>
+<span class="sd">    (a header) are included.</span>
+
+<span class="sd">    A file on disk is read backwards in blocks. A file in a zip cannot be read</span>
+<span class="sd">    backwards cheaply (each seek back decompresses again from its start), so it</span>
+<span class="sd">    is read forwards once, keeping the last lines.</span>
+<span class="sd">    """</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">seekable</span><span class="p">:</span>
+        <span class="n">kept</span> <span class="o">=</span> <span class="n">collections</span><span class="o">.</span><span class="n">deque</span><span class="p">(</span><span class="n">maxlen</span><span class="o">=</span><span class="nb">max</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="mi">0</span><span class="p">))</span>
+        <span class="k">with</span> <span class="n">opener</span><span class="p">()</span> <span class="k">as</span> <span class="n">fd</span><span class="p">:</span>
+            <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">line</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">fd</span><span class="p">):</span>
+                <span class="k">if</span> <span class="n">i</span> <span class="o">&gt;=</span> <span class="n">skip</span> <span class="ow">and</span> <span class="n">n</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">:</span>
+                    <span class="n">kept</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">line</span><span class="p">)</span>
+        <span class="k">return</span> <span class="sa">b</span><span class="s2">""</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">kept</span><span class="p">)</span>
+
     <span class="n">block</span> <span class="o">=</span> <span class="mi">1</span> <span class="o">&lt;&lt;</span> <span class="mi">16</span>
     <span class="n">data</span> <span class="o">=</span> <span class="sa">b</span><span class="s2">""</span>
     <span class="n">position</span> <span class="o">=</span> <span class="n">size</span>
-    <span class="k">with</span> <span class="nb">open</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="s2">"rb"</span><span class="p">)</span> <span class="k">as</span> <span class="n">fd</span><span class="p">:</span>
+    <span class="k">with</span> <span class="n">opener</span><span class="p">()</span> <span class="k">as</span> <span class="n">fd</span><span class="p">:</span>
         <span class="k">while</span> <span class="n">position</span> <span class="o">&gt;</span> <span class="mi">0</span> <span class="ow">and</span> <span class="n">data</span><span class="o">.</span><span class="n">count</span><span class="p">(</span><span class="sa">b</span><span class="s2">"</span><span class="se">\n</span><span class="s2">"</span><span class="p">)</span> <span class="o">&lt;=</span> <span class="n">n</span><span class="p">:</span>
             <span class="n">step</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span><span class="n">block</span><span class="p">,</span> <span class="n">position</span><span class="p">)</span>
             <span class="n">position</span> <span class="o">-=</span> <span class="n">step</span>
@@ -1276,19 +1284,23 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
 <span class="sd">    part of it was left out.</span>
 <span class="sd">    """</span>
     <span class="n">job</span> <span class="o">=</span> <span class="n">_get_job_or_404</span><span class="p">(</span><span class="n">job_id</span><span class="p">)</span>
-    <span class="n">target</span> <span class="o">=</span> <span class="n">_resolve_job_file</span><span class="p">(</span><span class="n">job</span><span class="p">,</span> <span class="n">filename</span><span class="p">)</span>
+    <span class="n">folder</span><span class="p">,</span> <span class="n">entry</span> <span class="o">=</span> <span class="n">_job_entry</span><span class="p">(</span><span class="n">job</span><span class="p">,</span> <span class="n">filename</span><span class="p">)</span>
+    <span class="n">seekable</span> <span class="o">=</span> <span class="n">folder</span><span class="o">.</span><span class="n">real_path</span><span class="p">(</span><span class="n">entry</span><span class="o">.</span><span class="n">path</span><span class="p">)</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
 
-    <span class="n">size</span> <span class="o">=</span> <span class="n">target</span><span class="o">.</span><span class="n">stat</span><span class="p">()</span><span class="o">.</span><span class="n">st_size</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">opener</span><span class="p">():</span>
+        <span class="k">return</span> <span class="n">folder</span><span class="o">.</span><span class="n">open</span><span class="p">(</span><span class="n">entry</span><span class="o">.</span><span class="n">path</span><span class="p">)</span>
+
+    <span class="n">size</span> <span class="o">=</span> <span class="n">entry</span><span class="o">.</span><span class="n">size</span>
     <span class="k">if</span> <span class="n">lines</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">n</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="nb">min</span><span class="p">(</span><span class="nb">int</span><span class="p">(</span><span class="n">lines</span><span class="p">),</span> <span class="n">MAX_PREVIEW_LINES</span><span class="p">))</span>
         <span class="n">header_lines</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="nb">min</span><span class="p">(</span><span class="nb">int</span><span class="p">(</span><span class="n">header_lines</span><span class="p">),</span> <span class="mi">100</span><span class="p">))</span>
-        <span class="n">total</span> <span class="o">=</span> <span class="n">_count_lines</span><span class="p">(</span><span class="n">target</span><span class="p">)</span>
+        <span class="n">total</span> <span class="o">=</span> <span class="n">_count_lines</span><span class="p">(</span><span class="n">opener</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">end</span><span class="p">:</span>
-            <span class="n">data</span> <span class="o">=</span> <span class="n">_head_lines</span><span class="p">(</span><span class="n">target</span><span class="p">,</span> <span class="n">header_lines</span><span class="p">)</span> <span class="k">if</span> <span class="n">header_lines</span> <span class="k">else</span> <span class="sa">b</span><span class="s2">""</span>
-            <span class="n">data</span> <span class="o">+=</span> <span class="n">_tail_lines</span><span class="p">(</span><span class="n">target</span><span class="p">,</span> <span class="n">n</span><span class="p">,</span> <span class="n">skip</span><span class="o">=</span><span class="n">header_lines</span><span class="p">)</span>
+            <span class="n">data</span> <span class="o">=</span> <span class="n">_head_lines</span><span class="p">(</span><span class="n">opener</span><span class="p">,</span> <span class="n">header_lines</span><span class="p">)</span> <span class="k">if</span> <span class="n">header_lines</span> <span class="k">else</span> <span class="sa">b</span><span class="s2">""</span>
+            <span class="n">data</span> <span class="o">+=</span> <span class="n">_tail_lines</span><span class="p">(</span><span class="n">opener</span><span class="p">,</span> <span class="n">size</span><span class="p">,</span> <span class="n">n</span><span class="p">,</span> <span class="n">skip</span><span class="o">=</span><span class="n">header_lines</span><span class="p">,</span> <span class="n">seekable</span><span class="o">=</span><span class="n">seekable</span><span class="p">)</span>
             <span class="n">shown</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="nb">max</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">total</span> <span class="o">-</span> <span class="n">header_lines</span><span class="p">))</span> <span class="o">+</span> <span class="nb">min</span><span class="p">(</span><span class="n">header_lines</span><span class="p">,</span> <span class="n">total</span><span class="p">)</span>
         <span class="k">else</span><span class="p">:</span>
-            <span class="n">data</span> <span class="o">=</span> <span class="n">_head_lines</span><span class="p">(</span><span class="n">target</span><span class="p">,</span> <span class="n">n</span><span class="p">)</span>
+            <span class="n">data</span> <span class="o">=</span> <span class="n">_head_lines</span><span class="p">(</span><span class="n">opener</span><span class="p">,</span> <span class="n">n</span><span class="p">)</span>
             <span class="n">shown</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="n">total</span><span class="p">)</span>
         <span class="k">try</span><span class="p">:</span>
             <span class="n">content</span> <span class="o">=</span> <span class="n">data</span><span class="o">.</span><span class="n">decode</span><span class="p">()</span>
@@ -1305,7 +1317,7 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
         <span class="k">return</span> <span class="p">{</span><span class="s2">"content"</span><span class="p">:</span> <span class="kc">None</span><span class="p">,</span> <span class="s2">"reason"</span><span class="p">:</span> <span class="s2">"too_large"</span><span class="p">,</span> <span class="s2">"size"</span><span class="p">:</span> <span class="n">size</span><span class="p">}</span>
 
     <span class="k">try</span><span class="p">:</span>
-        <span class="n">content</span> <span class="o">=</span> <span class="n">target</span><span class="o">.</span><span class="n">read_text</span><span class="p">()</span>
+        <span class="n">content</span> <span class="o">=</span> <span class="n">folder</span><span class="o">.</span><span class="n">read_bytes</span><span class="p">(</span><span class="n">entry</span><span class="o">.</span><span class="n">path</span><span class="p">)</span><span class="o">.</span><span class="n">decode</span><span class="p">()</span>
     <span class="k">except</span> <span class="p">(</span><span class="ne">UnicodeDecodeError</span><span class="p">,</span> <span class="ne">ValueError</span><span class="p">):</span>
         <span class="k">return</span> <span class="p">{</span><span class="s2">"content"</span><span class="p">:</span> <span class="kc">None</span><span class="p">,</span> <span class="s2">"reason"</span><span class="p">:</span> <span class="s2">"binary"</span><span class="p">,</span> <span class="s2">"size"</span><span class="p">:</span> <span class="n">size</span><span class="p">}</span>
 
