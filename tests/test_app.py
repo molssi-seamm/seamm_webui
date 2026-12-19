@@ -235,6 +235,130 @@ def test_job_files_listing_and_download(tmp_path):
     assert response.status_code == 404
 
 
+def _job_with_files(tmp_path, files):
+    """An app with job 1, whose directory holds ``files`` (relative paths)."""
+    app = create_app(str(tmp_path / "datastore"))
+    client = TestClient(app)
+
+    import seamm_datastore
+    from seamm_datastore.database.models import Job
+    from seamm_webui.db import get_datastore
+
+    job_dir = tmp_path / "datastore" / "projects" / "default" / "Job_000001"
+    job_dir.mkdir(parents=True)
+    sample = Path(seamm_datastore.__file__).parent / "data" / "sample_flowchart_v2.flow"
+    shutil.copy(sample, job_dir / "flowchart.flow")
+    for name in files:
+        (job_dir / name).parent.mkdir(parents=True, exist_ok=True)
+        (job_dir / name).write_text(f"contents of {name}\n")
+
+    job = Job.create(
+        1,
+        flowchart_filename=str(job_dir / "flowchart.flow"),
+        project_names=["default"],
+        path=str(job_dir),
+        title="test job",
+    )
+    ds = get_datastore()
+    ds.Session.add(job)
+    ds.Session.commit()
+    return client, job_dir
+
+
+def test_job_folder_listing(tmp_path):
+    """/files/dir lists one folder, without looking inside its subfolders."""
+    client, job_dir = _job_with_files(
+        tmp_path,
+        ["job.out", "7/iter_1/3/mopac.out", "7/iter_2/3/mopac.out", "7/loop.txt"],
+    )
+    (job_dir / "7" / "iter_3").mkdir()  # an empty iteration
+
+    response = client.get("/api/jobs/1/files/dir")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["path"] == ""
+    assert data["truncated"] is False
+    assert data["entries"] == [
+        {"name": "7", "path": "7", "type": "dir", "size": None},
+        {
+            "name": "flowchart.flow",
+            "path": "flowchart.flow",
+            "type": "file",
+            "size": (job_dir / "flowchart.flow").stat().st_size,
+        },
+        {
+            "name": "job.out",
+            "path": "job.out",
+            "type": "file",
+            "size": len("contents of job.out\n"),
+        },
+    ]
+
+    # A subfolder, by its path in the job; the entries' paths are the job's
+    data = client.get("/api/jobs/1/files/dir", params={"path": "7"}).json()
+    assert data["path"] == "7"
+    assert [(e["path"], e["type"]) for e in data["entries"]] == [
+        ("7/iter_1", "dir"),
+        ("7/iter_2", "dir"),
+        ("7/iter_3", "dir"),
+        ("7/loop.txt", "file"),
+    ]
+    data = client.get("/api/jobs/1/files/dir", params={"path": "7/iter_1/3"}).json()
+    assert [e["path"] for e in data["entries"]] == ["7/iter_1/3/mopac.out"]
+
+    # A folder with more entries than the limit lists the first ones
+    data = client.get("/api/jobs/1/files/dir", params={"path": "7", "limit": 2}).json()
+    assert [e["name"] for e in data["entries"]] == ["iter_1", "iter_2"]
+    assert data["truncated"] is True
+
+    # Not a folder, missing, or outside the job
+    assert (
+        client.get("/api/jobs/1/files/dir", params={"path": "job.out"}).status_code
+        == 404
+    )
+    assert client.get("/api/jobs/1/files/dir", params={"path": "8"}).status_code == 404
+    response = client.get("/api/jobs/1/files/dir", params={"path": "../../.."})
+    assert response.status_code == 403
+    assert client.get("/api/jobs/999/files/dir").status_code == 404
+
+
+def test_job_files_path_depth_and_limit(tmp_path):
+    """The flat list can start at a folder, stop at a depth, and is capped."""
+    client, job_dir = _job_with_files(
+        tmp_path,
+        ["b.txt", "a/x.txt", "a/b/y.txt", "a/b/c/z.txt", "a.txt"],
+    )
+
+    # Sorted as paths: a folder's files come at the folder's place
+    response = client.get("/api/jobs/1/files")
+    assert response.status_code == 200
+    assert "X-Truncated" not in response.headers
+    assert [f["path"] for f in response.json()] == [
+        "a/b/c/z.txt",
+        "a/b/y.txt",
+        "a/x.txt",
+        "a.txt",
+        "b.txt",
+        "flowchart.flow",
+    ]
+
+    response = client.get("/api/jobs/1/files", params={"path": "a/b"})
+    assert [f["path"] for f in response.json()] == ["a/b/c/z.txt", "a/b/y.txt"]
+
+    response = client.get("/api/jobs/1/files", params={"path": "a", "depth": 2})
+    assert [f["path"] for f in response.json()] == ["a/b/y.txt", "a/x.txt"]
+
+    response = client.get("/api/jobs/1/files", params={"depth": 1})
+    assert [f["path"] for f in response.json()] == ["a.txt", "b.txt", "flowchart.flow"]
+
+    response = client.get("/api/jobs/1/files", params={"limit": 2})
+    assert [f["path"] for f in response.json()] == ["a/b/c/z.txt", "a/b/y.txt"]
+    assert response.headers["X-Truncated"] == "true"
+
+    response = client.get("/api/jobs/1/files", params={"path": "../.."})
+    assert response.status_code == 403
+
+
 def test_job_file_content(tmp_path, monkeypatch):
     app = create_app(str(tmp_path / "datastore"))
     client = TestClient(app)

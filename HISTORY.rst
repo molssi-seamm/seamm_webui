@@ -1,6 +1,21 @@
 =======
 History
 =======
+2026.12.19 -- Jobs with very many files open at once
+    * The file tree reads one folder at a time, when it is opened, instead of listing
+      every file in the job first. A job with a long loop (ChemAI's Hydrocarbons jobs
+      have 2,000 iterations and about 350,000 files) took minutes to open; on a copy
+      with 254,000 files the job now opens in 0.15 s, and the loop's folder of 2,000
+      iterations in 0.03 s, where the old listing took 43 s and sent 15 MB.
+    * New endpoint GET /api/jobs/{id}/files/dir?path=... lists one folder: its files
+      (with sizes) and subfolders, at most 10,000 entries, saying when there are more.
+    * GET /api/jobs/{id}/files can list a folder of the job (``path``) and returns at
+      most 20,000 files (``limit``), with the header ``X-Truncated: true`` when there
+      are more. It reads each folder once and each file's size once.
+    * The Tasks tab no longer searches every folder of the job: a folder of more than
+      100 subfolders that are not a parallel loop's iterations (a long serial loop) is
+      not searched, and the search stops after 5,000 folders. The tab says so.
+
 2026.10.23 -- Bugfix: the WebUI stopped answering after many requests
     * Each worker thread that had used the datastore kept a database connection,
       since nothing closed its session. After enough concurrent requests -- a job

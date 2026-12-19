@@ -1,10 +1,9 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useIsFetching, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   deleteJob,
   fetchJob,
-  fetchJobFiles,
   fetchJobFileContent,
   fetchQueues,
   jobFileDownloadUrl,
@@ -13,8 +12,9 @@ import {
   syncJobFiles,
   type JobFileContent,
 } from '../api'
-import { TreeView } from '../FileTree'
-import { ancestorDirs, buildTree } from '../fileTreeUtils'
+import { FolderView } from '../FileTree'
+import { ancestorDirs, parentDir } from '../fileTreeUtils'
+import { useJobFolder } from '../jobFolder'
 import { TasksPanel } from '../TasksPanel'
 import { TrjTable } from '../TrjTable'
 import { parseTrj } from '../trjParse'
@@ -113,10 +113,12 @@ function FileViewer({
   // so this is an optimization, not a correctness requirement.
   isRemote: boolean
 }) {
-  const files = useQuery({
-    queryKey: ['job-files', jobId],
-    queryFn: () => fetchJobFiles(jobId),
-  })
+  // The job's own folder; every other folder is read by the tree when it is
+  // opened (FolderView), so a job of hundreds of thousands of files opens at once
+  const root = useJobFolder(jobId, '')
+  const queryClient = useQueryClient()
+  // Re-reads every folder that is open (inactive ones when next shown)
+  const refreshFolders = () => queryClient.invalidateQueries({ queryKey: ['job-dir', jobId] })
 
   // Pulls a still-running remote job's files back on demand (see
   // routers/jobs.py's sync_job_files -- reuses the same seamm_scheduler.stage
@@ -132,7 +134,7 @@ function FileViewer({
     if (!isRemote) return
     syncMutation.mutate(undefined, {
       onSuccess: (result) => {
-        if (result.synced) files.refetch()
+        if (result.synced) refreshFolders()
       },
     })
     // Only re-run if the job (or its remote-ness) changes -- not on every
@@ -150,7 +152,6 @@ function FileViewer({
 
   // For a table: its head, or its tail -- for the file it was asked for, so
   // that another file opens at its head
-  const queryClient = useQueryClient()
   const [tailOf, setTailOf] = useState<string | null>(null)
   const tail = isTable && tailOf === selected
   const setTail = (on: boolean) => setTailOf(on ? selected : null)
@@ -183,6 +184,13 @@ function FileViewer({
     enabled: !!selected && !isDescription && !isStructure,
   })
 
+  // The selected file's folder (already read if it was picked in the tree)
+  const parentFolder = useJobFolder(
+    jobId,
+    selected && !isDescription ? parentDir(selected) : '',
+    !!selected && !isDescription,
+  )
+
   const parsedTrj =
     isTrj && content.data && content.data.content !== null ? parseTrj(content.data.content) : null
 
@@ -190,7 +198,8 @@ function FileViewer({
   // not through react-query, so there's nothing there to refetch --
   // instead bump a key to force it to remount and re-fetch the file itself.
   const [structureRefreshKey, setStructureRefreshKey] = useState(0)
-  const isRefreshing = content.isFetching || files.isFetching || syncMutation.isPending
+  const foldersFetching = useIsFetching({ queryKey: ['job-dir', jobId] }) > 0
+  const isRefreshing = content.isFetching || foldersFetching || syncMutation.isPending
 
   // For a remote job, pull its files back first (synchronously, from this
   // button's point of view) before refetching -- for a local job,
@@ -201,25 +210,25 @@ function FileViewer({
     if (isRemote) {
       syncMutation.mutate(undefined, {
         onSettled: () => {
-          files.refetch()
+          refreshFolders()
           content.refetch()
           setStructureRefreshKey((k) => k + 1)
         },
       })
     } else {
-      files.refetch()
+      refreshFolders()
       content.refetch()
       setStructureRefreshKey((k) => k + 1)
     }
   }
 
-  if (files.isLoading) return <p>Loading files…</p>
-  if (files.error) return <p>Error loading files: {(files.error as Error).message}</p>
-  if (!files.data) return null
+  if (root.isLoading) return <p>Loading files…</p>
+  if (root.error) return <p>Error loading files: {(root.error as Error).message}</p>
+  if (!root.data) return null
 
-  const tree = buildTree(files.data)
-  const hasDirs = tree.some((node) => !node.isFile)
-  const selectedFile = isDescription ? undefined : files.data.find((f) => f.path === selected)
+  const hasDirs = root.data.entries.some((entry) => entry.type === 'dir')
+  // The selected file's size, from its folder's listing
+  const selectedFile = parentFolder.data?.entries.find((e) => e.path === selected)
 
   return (
     <ResizableSplit
@@ -256,8 +265,9 @@ function FileViewer({
               </button>
             </div>
           )}
-          <TreeView
-            nodes={tree}
+          <FolderView
+            jobId={jobId}
+            path=""
             selected={isDescription ? null : selected}
             onSelect={onSelect}
             openDirs={openDirs}
@@ -278,7 +288,7 @@ function FileViewer({
             <>
               <p style={{ flexShrink: 0 }}>
                 <strong>{selected}</strong>
-                {selectedFile && <> ({formatSize(selectedFile.size)})</>} —{' '}
+                {selectedFile?.size != null && <> ({formatSize(selectedFile.size)})</>} —{' '}
                 <a href={jobFileDownloadUrl(jobId, selected)}>Download</a> —{' '}
                 <button onClick={handleRefresh} disabled={isRefreshing}>
                   {isRefreshing ? 'Refreshing…' : 'Refresh'}
