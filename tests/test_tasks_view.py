@@ -169,3 +169,37 @@ def test_files_depth(tmp_path):
     app = create_app(str(tmp_path / "datastore"))
     client = TestClient(app)
     assert client.get("/api/jobs/1/files?depth=0").status_code == 422
+
+
+def test_a_long_serial_loop_is_not_searched(tmp_path):
+    """A folder of many iterations without evaluators is not walked into."""
+    job = tmp_path / "Job_000001"
+    make_job(job)
+    for n in range(150):
+        (job / "7" / f"iter_{n:03d}" / "1" / "tasks").mkdir(parents=True)
+    # Would be found if the iterations were searched
+    manifest(job / "7" / "iter_000" / "1" / "tasks", {"a": {"state": "queued"}})
+    result = job_tasks(job)
+    assert result["not_searched"] == [{"folder": "7", "subfolders": 150}]
+    assert not result["truncated"]
+    assert {s["step"] for s in result["steps"]} == {"2", "4/iter_3/1"}
+    assert [loop["loop"] for loop in result["loops"]] == ["4"]
+
+
+def test_a_wide_parallel_loop_is_listed(tmp_path):
+    """A parallel loop with many iterations still lists them all."""
+    job = tmp_path / "Job_000001"
+    job.mkdir()
+    for n in range(120):
+        (job / "3" / f"iter_{n:03d}" / "_evaluator").mkdir(parents=True)
+    result = job_tasks(job)
+    (loop,) = result["loops"]
+    assert len(loop["iterations"]) == 120
+    assert result["not_searched"] == []
+
+
+def test_the_search_stops_at_its_limit(tmp_path):
+    job = tmp_path / "Job_000001"
+    make_job(job)
+    result = job_tasks(job, max_directories=3)
+    assert result["truncated"]

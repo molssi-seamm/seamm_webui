@@ -62,9 +62,19 @@ export interface JobDetail extends Job {
   path: string
 }
 
-export interface JobFile {
+export interface JobFolderEntry {
+  name: string
+  // Relative to the job's directory, "/"-separated
   path: string
-  size: number
+  type: 'file' | 'dir'
+  // null for a folder
+  size: number | null
+}
+
+export interface JobFolder {
+  path: string
+  entries: JobFolderEntry[]
+  truncated: boolean
 }
 
 export interface Project {
@@ -280,9 +290,15 @@ export async function syncJobFiles(id: number | string): Promise<JobSyncResult> 
   return res.json()
 }
 
-export async function fetchJobFiles(id: number | string): Promise<JobFile[]> {
-  const res = await apiFetch(`/api/jobs/${id}/files`)
-  if (!res.ok) throw new Error(`fetching files for job ${id} failed: ${res.status}`)
+// One folder of the job: its files and subfolders, without looking inside the
+// subfolders, so a job with hundreds of thousands of files (a long loop's
+// iterations) opens at once. `path` is relative to the job's directory ("" for
+// the job's own); `truncated` says there were more entries than the backend
+// lists at once.
+export async function fetchJobFolder(id: number | string, path: string): Promise<JobFolder> {
+  const params = new URLSearchParams({ path })
+  const res = await apiFetch(`/api/jobs/${id}/files/dir?${params}`)
+  if (!res.ok) throw new Error(`listing folder '${path}' of job ${id} failed: ${res.status}`)
   return res.json()
 }
 
@@ -324,6 +340,11 @@ export interface JobLoop {
 export interface JobTasks {
   steps: JobStepTasks[]
   loops: JobLoop[]
+  // Folders of very many subfolders that are not a parallel loop's iterations
+  // (a long serial loop), which are not searched for tasks
+  not_searched?: { folder: string; subfolders: number }[]
+  // The search stopped at the backend's limit on folders read
+  truncated?: boolean
   as_of: number
 }
 

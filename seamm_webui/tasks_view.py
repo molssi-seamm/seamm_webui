@@ -120,31 +120,69 @@ def _iteration_row(directory, name, frame):
     return row
 
 
-def job_tasks(job_directory, max_depth=12):
+#: A folder with more subfolders than this is a long loop's iterations (or
+#: something like it). If it is not a parallel loop, its subfolders are not
+#: searched: a serial loop of thousands of iterations has hundreds of
+#: thousands of folders, and reading them all took minutes.
+WIDE = 100
+#: How many of a wide folder's subfolders are looked at to tell a parallel loop
+#: (whose iterations each have an _evaluator folder) from anything else
+PROBE = 5
+#: The most folders read in all, so that no job takes long to show
+MAX_DIRECTORIES = 5000
+
+
+def job_tasks(job_directory, max_depth=12, max_directories=MAX_DIRECTORIES):
     """The tasks of every step, and the iterations of every parallel loop.
+
+    Folders with more than ``WIDE`` subfolders that are not a parallel loop's
+    iterations are not searched (``not_searched``), and the search stops after
+    ``max_directories`` folders (``truncated``).
 
     Returns
     -------
     dict
         ``{"steps": [{"step", "counts", "tasks"}], "loops": [{"loop",
-        "running", "iterations"}], "as_of": seconds since the epoch}``
+        "running", "iterations"}], "not_searched": [{"folder", "subfolders"}],
+        "truncated": bool, "as_of": seconds since the epoch}``
     """
     base = Path(job_directory)
-    result = {"steps": [], "loops": [], "as_of": time.time()}
+    result = {
+        "steps": [],
+        "loops": [],
+        "not_searched": [],
+        "truncated": False,
+        "as_of": time.time(),
+    }
     if not base.is_dir():
         return result
+    n_directories = 0
     for dirpath, dirnames, filenames in os.walk(base):
+        n_directories += 1
+        if n_directories > max_directories:
+            result["truncated"] = True
+            break
         here = Path(dirpath)
         relative = here.relative_to(base)
         depth = len(relative.parts)
-        # A parallel loop: subdirectories that are iterations with evaluators
-        iterations = [
-            d for d in dirnames if (here / d / "_evaluator").is_dir() and d not in SKIP
-        ]
+        candidates = sorted(d for d in dirnames if d not in SKIP)
+        wide = len(candidates) > WIDE
+        if wide and not any(
+            (here / d / "_evaluator").is_dir() for d in candidates[:PROBE]
+        ):
+            # Not a parallel loop: neither iterations to list nor searched
+            result["not_searched"].append(
+                {"folder": relative.as_posix(), "subfolders": len(candidates)}
+            )
+            iterations = []
+            candidates = []
+        else:
+            # A parallel loop: subdirectories that are iterations with evaluators
+            iterations = [d for d in candidates if (here / d / "_evaluator").is_dir()]
         if iterations:
             loop = str(relative)
             frame = _frame_for(base, loop)
-            rows = [_iteration_row(here, d, frame) for d in sorted(iterations)]
+            rows = [_iteration_row(here, d, frame) for d in iterations]
             rows.sort(
                 key=lambda r: (r.get("number") is None, r.get("number"), r["name"])
             )
@@ -160,9 +198,7 @@ def job_tasks(job_directory, max_depth=12):
             result["steps"].append(
                 {"step": str(relative.parent), "counts": counts, "tasks": rows}
             )
-        dirnames[:] = [
-            d for d in sorted(dirnames) if d not in SKIP and depth < max_depth
-        ]
+        dirnames[:] = candidates if depth < max_depth else []
         if here.name == "tasks":
             dirnames[:] = []  # the task directories themselves hold no manifests
     return result

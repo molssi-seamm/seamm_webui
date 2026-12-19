@@ -151,6 +151,21 @@ export function TasksPanel({
         {isRemote ? ', from the files last synced from the cluster' : ''}
         {running ? '; refreshed every 15 s while the job runs.' : '.'}
       </p>
+      {(data.not_searched ?? []).length > 0 && (
+        <p style={{ color: '#666' }}>
+          Not searched for tasks, having too many folders (a long loop's iterations):{' '}
+          {data.not_searched!
+            .map((f) => `${f.folder || 'the job folder'} (${f.subfolders.toLocaleString()})`)
+            .join(', ')}
+          .
+        </p>
+      )}
+      {data.truncated && (
+        <p style={{ color: '#666' }}>
+          The job has too many folders to search them all; this is what the first
+          ones hold.
+        </p>
+      )}
       {data.loops.length === 0 && data.steps.length === 0 && (
         <p>This job has no tasks or parallel loops.</p>
       )}

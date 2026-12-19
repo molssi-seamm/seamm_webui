@@ -480,40 +480,145 @@ def list_job_tasks(job_id: int, _: None = Depends(require_permission("read"))):
     return job_tasks(job.path)
 
 
+# The most files the flat list returns. A job with more (a long loop's
+# iterations, hundreds of thousands of files) is read a folder at a time
+# through /files/dir instead.
+MAX_FLAT_FILES = 20_000
+# The most entries one folder's listing returns
+MAX_DIR_ENTRIES = 10_000
+
+
+def _scandir_sorted(directory):
+    """The entries of a directory, sorted by name; none if it cannot be read."""
+    try:
+        with os.scandir(directory) as it:
+            return sorted(it, key=lambda entry: entry.name)
+    except OSError:
+        return []
+
+
+def _walk_files(directory, depth, level=1):
+    """The files under a directory, as ``(path, size)``, in sorted order.
+
+    One ``scandir`` per directory and one ``stat`` per file. It is a generator,
+    so a caller that wants only the first files stops the walk there. Symbolic
+    links to directories are not followed, as with ``os.walk``.
+    """
+    for entry in _scandir_sorted(directory):
+        try:
+            if entry.is_dir():
+                if not entry.is_symlink() and (depth is None or level < depth):
+                    yield from _walk_files(entry.path, depth, level + 1)
+            elif entry.is_file():
+                yield Path(entry.path), entry.stat().st_size
+        except OSError:
+            continue  # removed while listing, or unreadable
+
+
+def _resolve_job_dir(job, path):
+    """The real path of a folder in the job's directory, and its path relative
+    to the job's directory ("" for the job's directory itself)."""
+    base = os.path.realpath(job.path)
+    if path in (None, "", ".", "/"):
+        return Path(base), ""
+    target = contained(base, path)
+    if target is None:
+        raise HTTPException(status_code=403, detail="Invalid path")
+    if not target.is_dir():
+        raise HTTPException(status_code=404, detail="Folder not found")
+    return target, Path(os.path.relpath(target, base)).as_posix()
+
+
 @router.get("/{job_id}/files")
 def list_job_files(
     job_id: int,
+    response: Response,
+    path: Optional[str] = None,
     depth: Optional[int] = Query(None, ge=1),
+    limit: int = Query(MAX_FLAT_FILES, ge=1, le=MAX_FLAT_FILES),
     _: None = Depends(require_permission("read")),
 ):
-    """List files under the job's directory, as relative paths + sizes.
+    """List the files under the job's directory, as paths relative to it, with
+    their sizes.
 
-    ``depth`` limits how many levels down to look (1: only the files in the job
-    directory itself), for jobs with very many files, such as a long parallel
-    loop; without it, every file.
+    ``path`` lists only the files under that folder of the job (the paths are
+    still relative to the job's directory). ``depth`` limits how many levels
+    down to look (1: only the files in the folder itself).
+
+    At most ``limit`` files are returned, the first in sorted order; when there
+    are more, the response has the header ``X-Truncated: true``. For a job with
+    very many files, list it a folder at a time with ``/files/dir``.
     """
     job = _get_job_or_404(job_id)
 
-    base = Path(job.path)
-    if not base.is_dir():
+    if not Path(job.path).is_dir():
         return []
+    top, _relative = _resolve_job_dir(job, path)
+    base = Path(os.path.realpath(job.path))
 
-    paths = []
-    for dirpath, dirnames, filenames in os.walk(base):
-        level = len(Path(dirpath).relative_to(base).parts) + 1
-        paths.extend(Path(dirpath) / f for f in filenames)
-        if depth is not None and level >= depth:
-            dirnames[:] = []  # files deeper than depth are not wanted
     files = []
-    for path in sorted(paths):
-        if path.is_file():
-            files.append(
-                {
-                    "path": str(path.relative_to(base)),
-                    "size": path.stat().st_size,
-                }
-            )
+    for file_path, size in _walk_files(top, depth):
+        if len(files) >= limit:
+            response.headers["X-Truncated"] = "true"
+            break
+        files.append({"path": file_path.relative_to(base).as_posix(), "size": size})
     return files
+
+
+@router.get("/{job_id}/files/dir")
+def list_job_folder(
+    job_id: int,
+    path: str = "",
+    limit: int = Query(MAX_DIR_ENTRIES, ge=1, le=MAX_DIR_ENTRIES),
+    _: None = Depends(require_permission("read")),
+):
+    """One folder of the job: its files and subfolders, without looking inside
+    the subfolders.
+
+    A job with hundreds of thousands of files (a long loop's iterations) opens
+    at once this way, and the file tree reads each folder when it is opened.
+    ``path`` is the folder, relative to the job's directory ("" for the job's
+    directory itself).
+
+    Returns ``{"path", "entries": [{"name", "path", "type", "size"}],
+    "truncated"}``: ``type`` is "file" or "dir", ``size`` is None for a folder,
+    and ``truncated`` says the folder has more than ``limit`` entries, of which
+    the first ``limit`` by name are listed.
+    """
+    job = _get_job_or_404(job_id)
+
+    if not Path(job.path).is_dir():
+        return {"path": "", "entries": [], "truncated": False}
+    folder, relative = _resolve_job_dir(job, path)
+
+    entries = []
+    scanned = _scandir_sorted(folder)
+    for entry in scanned[:limit]:
+        entry_path = f"{relative}/{entry.name}" if relative else entry.name
+        try:
+            if entry.is_dir():
+                if entry.is_symlink():
+                    continue  # not followed, as in the flat list
+                entries.append(
+                    {
+                        "name": entry.name,
+                        "path": entry_path,
+                        "type": "dir",
+                        "size": None,
+                    }
+                )
+            elif entry.is_file():
+                entries.append(
+                    {
+                        "name": entry.name,
+                        "path": entry_path,
+                        "type": "file",
+                        "size": entry.stat().st_size,
+                    }
+                )
+        except OSError:
+            continue
+    return {"path": relative, "entries": entries, "truncated": len(scanned) > limit}
 
 
 def _resolve_upload_target(job, filename: str) -> Path:
